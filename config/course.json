@@ -1,0 +1,24 @@
+{
+  "name": "課程分組",
+  "id_column": "編號",
+  "group_label": "組",
+  "group_size": {"min": 3, "max": 6},
+
+  "options": {
+    "專長": ["程式", "簡報", "寫作", "訪談", "資料分析"]
+  },
+
+  "columns": {
+    "性別": {"type": "category"},
+    "系級": {"type": "category"},
+    "專長": {"type": "choice", "options": "專長", "multi": true},
+    "希望找到的人": {"type": "choice", "options": "專長", "multi": true}
+  },
+
+  "rules": [
+    {"type": "balance", "column": "性別", "weight": 2},
+    {"type": "spread", "column": "系級", "weight": 1},
+    {"type": "diversity", "column": "專長", "weight": 2},
+    {"type": "complement", "need": "希望找到的人", "have": "專長", "weight": 3}
+  ]
+}
