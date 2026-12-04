@@ -4,10 +4,10 @@
 
 ## 安裝
 
-需要 Python 3.9 以上和 pandas。
+需要 Python 3.9 以上、pandas 和 openpyxl（讀寫 Excel、跑自動測試用）。
 
 ```bash
-py -m pip install pandas
+py -m pip install pandas openpyxl
 ```
 
 ## 快速試跑
@@ -35,12 +35,6 @@ python main.py group --config config/course.json --input data/course_noteam.csv 
 | 輸入 Excel | 讀第一個工作表，輸出一個 `分組結果.xlsx`，內有分組名單、各組摘要、指標三個工作表 |
 | 多個檔 | 一次拖多個檔，逐一處理，各自一個結果資料夾 |
 | 重跑 | 資料夾已存在時，名稱尾端加 `_2`、`_3`，不會蓋掉舊結果 |
-
-讀 Excel 需要多裝一個套件：
-
-```bash
-pip install openpyxl
-```
 
 CSV 從 Excel 另存時常是 cp950 編碼，程式會先試 UTF-8，不行再試 cp950。
 
@@ -83,7 +77,7 @@ python main.py evaluate --config config/course.json --input data/course_manual_s
 
 ### 團報
 
-CSV 的「團報編號」欄選填。同編號的 2 到 3 人先組好的小團視為一個單位。
+CSV 的「團報編號」欄選填。同編號、已先組好的小團視為一個單位，人數 2 人以上，不超過 `group_size.max`。
 
 | 編號 | ... | 團報編號 |
 | --- | --- | --- |
