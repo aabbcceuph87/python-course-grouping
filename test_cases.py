@@ -1,8 +1,8 @@
 """自動測試：涵蓋主要功能和例外情況，印出每個案例通過或失敗。
 
-version: 1.0
+version: 1.2
 editor: Chun-Hsiang Chiang
-date: 2026-12-04
+date: 2026-12-20
 
     py test_cases.py
 
@@ -150,7 +150,8 @@ def t13_drag_excel(tmp):
     code, text = run("drop_group.py", src, "--no-pause")
     found = list(tmp.glob("course_sample_分組結果_*/分組結果.xlsx"))
     assert code == 0 and len(found) == 1, text
-    sheets = pd.ExcelFile(found[0]).sheet_names
+    with pd.ExcelFile(found[0]) as xl:  # 用完要關檔，Windows 才刪得掉暫存資料夾
+        sheets = xl.sheet_names
     assert sheets == ["分組名單", "各組摘要", "指標"], sheets
     return "輸出 Excel，含 3 個工作表"
 
@@ -165,6 +166,102 @@ def t14_compare(tmp):
     base, prog = score(tmp / "base"), score(tmp / "prog")
     assert prog < base, (prog, base)
     return f"程式扣分 {prog}，依編號切組 {base}"
+
+
+def _with_lock(tmp, labels):
+    """讀 course_sample.csv，依 {編號: 標籤} 加上「預排組別」欄，存成暫存檔。"""
+    df = read(DATA / "course_sample.csv")
+    df["預排組別"] = df["編號"].map(labels).fillna("")
+    src = tmp / "locked.csv"
+    df.to_csv(src, index=False, encoding="utf-8-sig")
+    return src
+
+
+def t17_lock(tmp):
+    labels = {"S001": "A", "S002": "A", "S003": "A", "S004": "B", "S005": "B"}
+    code, text = cli("group", _with_lock(tmp, labels), tmp / "out")
+    assert code == 0, text
+    roster = read(tmp / "out" / "分組名單.csv").set_index("編號")
+    ga = {roster.loc[i, "組別"] for i in ("S001", "S002", "S003")}
+    gb = {roster.loc[i, "組別"] for i in ("S004", "S005")}
+    assert len(ga) == 1 and len(gb) == 1 and ga != gb, (ga, gb)
+    summary = read(tmp / "out" / "各組摘要.csv")
+    assert "預排組別" in summary.columns
+    return "預排 A、B 各自同組且分開，摘要多一欄預排組別"
+
+
+def t18_lock_team_conflict(tmp):
+    code, text = cli("group", _with_lock(tmp, {"S011": "A", "S012": "B"}), tmp / "out")
+    assert code != 0 and "預排在不同組" in text and "Traceback" not in text, text
+    return "同團報預排在不同組時顯示錯誤"
+
+
+def t19_lock_too_big(tmp):
+    labels = {f"S00{i}": "A" for i in range(1, 8)}
+    code, text = cli("group", _with_lock(tmp, labels), tmp / "out")
+    assert code != 0 and "超過每組上限" in text, text
+    return "預排 7 人超過上限，顯示錯誤"
+
+
+def t20_auto_more_groups(tmp):
+    sizes = [5, 4, 4, 5, 5, 5]
+    rows = ["編號,性別,系級,專長,希望找到的人,團報編號"]
+    i = 0
+    for t, sz in enumerate(sizes):
+        for _ in range(sz):
+            i += 1
+            rows.append(f"S{i:03d},男,工海二,程式,簡報,G{t}")
+    for _ in range(30 - sum(sizes)):
+        i += 1
+        rows.append(f"S{i:03d},女,資工三,簡報,程式,")
+    src = tmp / "teams.csv"
+    src.write_text("\n".join(rows) + "\n", encoding="utf-8-sig")
+    code, text = cli("group", src, tmp / "out")
+    assert code == 0, text
+    roster = read(tmp / "out" / "分組名單.csv")
+    teams = roster[roster["團報編號"] != ""].groupby("團報編號")["組別"].nunique()
+    assert (teams == 1).all() and roster["組別"].nunique() == 6, text
+    return "5 組放不下，自動改分 6 組，6 團都沒拆開"
+
+
+def t21_drag_has_group_col(tmp):
+    df = read(DATA / "course_manual_sample.csv")
+    src = tmp / "manual.csv"
+    df.to_csv(src, index=False, encoding="utf-8-sig")
+    code, text = run("drop_group.py", src, "--no-pause")
+    assert "已經有「組別」欄" in text and "Traceback" not in text, text
+    assert not list(tmp.glob("manual_分組結果_*")), "不該產生結果資料夾"
+    return "拖入含組別欄的名單，顯示原因與處理方式"
+
+
+def t22_evaluate_keep_names(tmp):
+    df = read(DATA / "course_manual_sample.csv")
+    names = {g: f"隊{chr(65 + i)}" for i, g in enumerate(dict.fromkeys(df["組別"]))}
+    df["組別"] = df["組別"].map(names)
+    src = tmp / "named.csv"
+    df.to_csv(src, index=False, encoding="utf-8-sig")
+    code, text = cli("evaluate", src, tmp / "out")
+    assert code == 0, text
+    summary = read(tmp / "out" / "各組摘要.csv")
+    assert set(summary["組別"]) == set(names.values()), set(summary["組別"])
+    return f"評估後保留原組名，共 {len(summary)} 組"
+
+
+def t23_skip_notice(tmp):
+    code, text = cli("group", EDGE / "course_dup_id.csv", tmp)
+    assert code == 0 and "沒有進分組" in text, text
+    return "分組時印出略過列數提示"
+
+
+def t24_excel_numbers(tmp):
+    src = tmp / "course_sample.xlsx"
+    shutil.copy(DATA / "course_sample.xlsx", src)
+    code, text = run("drop_group.py", src, "--no-pause")
+    found = list(tmp.glob("course_sample_分組結果_*/分組結果.xlsx"))
+    assert code == 0 and len(found) == 1, text
+    df = pd.read_excel(found[0], sheet_name="各組摘要")
+    assert pd.api.types.is_numeric_dtype(df["人數"]) and pd.api.types.is_numeric_dtype(df["扣分"])
+    return "各組摘要的人數、扣分存成數字"
 
 
 CASES = [
@@ -182,6 +279,14 @@ CASES = [
     ("T12", "人數少於下限", t12_too_few),
     ("T13", "拖曳 Excel 檔", t13_drag_excel),
     ("T14", "程式分組扣分低於依編號切組", t14_compare),
+    ("T17", "預排組別：同標籤的人固定同組", t17_lock),
+    ("T18", "預排組別與團報衝突", t18_lock_team_conflict),
+    ("T19", "預排組別人數超過上限", t19_lock_too_big),
+    ("T20", "團報多時自動增加組數", t20_auto_more_groups),
+    ("T21", "拖曳含組別欄的名單", t21_drag_has_group_col),
+    ("T22", "評估時保留原組名", t22_evaluate_keep_names),
+    ("T23", "分組時提示略過列數", t23_skip_notice),
+    ("T24", "Excel 統計欄存成數字", t24_excel_numbers),
 ]
 
 

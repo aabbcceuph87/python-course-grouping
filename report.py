@@ -1,8 +1,8 @@
 """計算對照指標，輸出分組名單與各組摘要。
 
-version: 1.3
+version: 1.4
 editor: Chun-Hsiang Chiang
-date: 2026-12-04
+date: 2026-12-20
 """
 
 from collections import Counter
@@ -32,15 +32,18 @@ def _biggest_team_share(members, col, value):
     return cnt.most_common(1)[0] if cnt else ("", 0)
 
 
-def group_details(groups, cfg, scorer):
+def group_details(groups, cfg, scorer, names=None):
     """每組的摘要資料與問題清單。"""
     label = cfg.get("group_label", "組")
     caps = {r["column"]: _spread_caps(groups, r["column"])[1]
             for r in cfg["rules"] if r["type"] == "spread"}
     has_team = any(p.get("_team") for m in groups for p in m)
+    has_lock = any(p.get("_lock") for m in groups for p in m)
     rows = []
     for gi, members in enumerate(groups, start=1):
-        row = {"組別": f"第{gi}{label}", "人數": len(members)}
+        row = {"組別": names[gi - 1] if names else f"第{gi}{label}", "人數": len(members)}
+        if has_lock:
+            row["預排組別"] = "、".join(sorted({p["_lock"] for p in members if p.get("_lock")}))
         if has_team:
             codes = Counter(p["_team"] for p in members if p.get("_team"))
             row["團報"] = "、".join(f"{c}（{n}人）" for c, n in sorted(codes.items()))
@@ -138,23 +141,26 @@ def metrics(groups, cfg, people):
     return result
 
 
-def write_outputs(groups, cfg, people, raw_df, out_dir, extra_info=None, skipped=None):
+def write_outputs(groups, cfg, people, raw_df, out_dir, extra_info=None, skipped=None, names=None):
+    """names：各組的顯示名稱，沒給就用「第N組」。評估已分好的名單時，傳入原本的組名。"""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     label = cfg.get("group_label", "組")
     id_col = cfg["id_column"]
 
     # 1. 名單：原始 CSV 加上組別欄
-    gid = {p["_id"]: f"第{gi}{label}" for gi, m in enumerate(groups, start=1) for p in m}
+    gname = names or [f"第{gi}{label}" for gi in range(1, len(groups) + 1)]
+    gid = {p["_id"]: gname[gi] for gi, m in enumerate(groups) for p in m}
+    rank = {name: gi for gi, name in enumerate(gname)}
     roster = raw_df.copy()
     roster.insert(0, "組別", roster[id_col].astype(str).str.strip().map(gid))
-    roster["_order"] = roster["組別"].str.extract(r"(\d+)").astype(float)
+    roster["_order"] = roster["組別"].map(rank)
     roster = roster.sort_values(["_order", id_col]).drop(columns="_order")
     roster.to_csv(out / "分組名單.csv", index=False, encoding="utf-8-sig")
 
     # 2. 各組摘要
     scorer = Scorer(people, cfg)
-    summary = group_details(groups, cfg, scorer)
+    summary = group_details(groups, cfg, scorer, names)
     summary.to_csv(out / "各組摘要.csv", index=False, encoding="utf-8-sig")
 
     # 3. 略過的列：有才輸出。同一個輸出資料夾重跑且這次沒有略過，就移除舊檔

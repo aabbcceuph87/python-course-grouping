@@ -1,8 +1,8 @@
 """執行入口。
 
-version: 1.3
+version: 1.4
 editor: Chun-Hsiang Chiang
-date: 2026-12-04
+date: 2026-12-20
 
 分組：
     python main.py group --config config/course.json --input data/course_sample.csv --out output/course
@@ -54,6 +54,8 @@ def cmd_group(args):
         info["團報"] = team_info(people)
     summary, m = write_outputs(groups, cfg, people, raw, args.out, info, skipped)
     print(f"{len(people)} 人分成 {len(groups)} 組，花費 {elapsed:.2f} 秒")
+    if len(skipped):
+        print(f"有 {len(skipped)} 列沒有進分組，請看「略過名單.csv」")
     print_result(summary, m)
     print(f"\n結果已存到 {args.out}")
 
@@ -86,15 +88,14 @@ def cmd_evaluate(args):
     if not people:
         raise ValueError(f"「{args.group_col}」欄全部空白，無法評估")
 
-    order = list(dict.fromkeys(g for g in labels if g))
+    order = [g for g in dict.fromkeys(g for g in labels if g) if any(gid[p["_id"]] == g for p in people)]
     groups = [[p for p in people if gid[p["_id"]] == g] for g in order]
-    groups = [g for g in groups if g]
 
     info = {"人數": len(people), "組數": len(groups), "來源": args.input}
     if team_info(people):
         info["團報"] = team_info(people)
     raw = raw.drop(columns=[args.group_col])
-    summary, m = write_outputs(groups, cfg, people, raw, args.out, info, skipped)
+    summary, m = write_outputs(groups, cfg, people, raw, args.out, info, skipped, names=order)
     print_result(summary, m)
     print(f"\n結果已存到 {args.out}")
 

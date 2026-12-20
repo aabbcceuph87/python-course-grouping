@@ -1,10 +1,11 @@
 """分組演算法：貪婪法排出初版，再用兩兩交換改善分數。
 
 團報（同「團報編號」）合成一個單位，整包放進同一組，散客各自一個單位。
+預排組別（同標籤的人固定同組）由助教先排好，程式只補齊其餘的人，預排的人不會被換走。
 
-version: 1.1
+version: 1.2
 editor: Chun-Hsiang Chiang
-date: 2026-11-16
+date: 2026-12-20
 
 分數是「扣分」，越低越好。每條規則各自算扣分，再乘上 weight 加總。
 """
@@ -115,20 +116,32 @@ def check_team_sizes(units, size_max):
         raise ValueError(f"團報人數超過每組上限 {size_max} 人：{detail}。請調整 group_size.max 或拆團")
 
 
+def unit_lock(unit):
+    """單位的預排組別標籤，沒有就回傳空字串。同一團報的人預排在不同組會報錯。"""
+    labels = {p["_lock"] for p in unit if p.get("_lock")}
+    if len(labels) > 1:
+        code = unit[0].get("_team", "")
+        raise ValueError(
+            f"團報 {code} 的成員預排在不同組（{'、'.join(sorted(labels))}），"
+            "請改成同一個預排組別，或把團報拆開"
+        )
+    return next(iter(labels)) if labels else ""
+
+
 def _flat(units):
     return [p for u in units for p in u]
 
 
-def _greedy(units, sizes, size_min, size_max, scorer, rng):
-    """先放大團，再放小團，最後放散客。放不進去就回傳 None。"""
-    multi = [u for u in units if len(u) > 1]
-    singles = [u for u in units if len(u) == 1]
+def _greedy(free, locked_groups, sizes, size_min, size_max, scorer, rng):
+    """預排的人先放好，再放大團、小團，最後放散客。放不進去就回傳 None。"""
+    multi = [u for u in free if len(u) > 1]
+    singles = [u for u in free if len(u) == 1]
     rng.shuffle(multi)
     rng.shuffle(singles)
     multi.sort(key=len, reverse=True)  # 穩定排序，同人數的團維持隨機順序
 
-    groups = [[] for _ in sizes]
-    counts = [0] * len(sizes)
+    groups = [list(g) for g in locked_groups] + [[] for _ in range(len(sizes) - len(locked_groups))]
+    counts = [len(_flat(g)) for g in groups]
 
     def place(unit, limits):
         best_key, best_g = None, None
@@ -143,16 +156,10 @@ def _greedy(units, sizes, size_min, size_max, scorer, rng):
         return best_g
 
     caps = [size_max] * len(sizes)
-    for u in multi:
+    for u in multi + singles:
         g = place(u, sizes)
         if g is None:
             g = place(u, caps)  # 平均人數放不下時，放寬到每組上限
-        if g is None:
-            return None
-        groups[g].append(u)
-        counts[g] += len(u)
-    for u in singles:
-        g = place(u, sizes)
         if g is None:
             return None
         groups[g].append(u)
@@ -163,8 +170,8 @@ def _greedy(units, sizes, size_min, size_max, scorer, rng):
     return groups
 
 
-def _improve(groups, scorer, max_rounds=30):
-    """兩組之間交換「同人數」的單位：散客換散客，團換同人數的團。每組人數不變。"""
+def _improve(groups, scorer, fixed_ids=frozenset(), max_rounds=30):
+    """兩組之間交換「同人數」的單位：散客換散客，團換同人數的團。每組人數不變。預排的單位不換。"""
     costs = [scorer.group_cost(_flat(g)) for g in groups]
     for _ in range(max_rounds):
         improved = False
@@ -173,7 +180,7 @@ def _improve(groups, scorer, max_rounds=30):
                 for i in range(len(groups[a])):
                     for j in range(len(groups[b])):
                         ua, ub = groups[a][i], groups[b][j]
-                        if len(ua) != len(ub):
+                        if len(ua) != len(ub) or id(ua) in fixed_ids or id(ub) in fixed_ids:
                             continue
                         ga, gb = groups[a][:], groups[b][:]
                         ga[i], gb[j] = ub, ua
@@ -188,22 +195,64 @@ def _improve(groups, scorer, max_rounds=30):
 
 
 def make_groups(people, cfg, num_groups=None, restarts=5, seed=42):
-    """回傳 (分組結果 list[list[person]], 總扣分)。"""
+    """回傳 (分組結果 list[list[person]], 總扣分)。
+
+    沒指定組數時，從「人數 ÷ 每組上限」算起，放不下就多分一組再試，直到每組不低於下限。
+    """
     size = cfg["group_size"]
     units = build_units(people)
     check_team_sizes(units, size["max"])
-    sizes = plan_sizes(len(people), size["min"], size["max"], num_groups)
-    scorer = Scorer(people, cfg)
 
+    # 預排：同標籤的單位固定在同一組，人數多的標籤排在前面
+    lock_map, free = {}, []
+    for u in units:
+        label = unit_lock(u)
+        if label:
+            lock_map.setdefault(label, []).append(u)
+        else:
+            free.append(u)
+    labels = sorted(lock_map, key=lambda k: (-len(_flat(lock_map[k])), k))
+    for label in labels:
+        n_lock = len(_flat(lock_map[label]))
+        if n_lock > size["max"]:
+            raise ValueError(f"預排組別 {label} 有 {n_lock} 人，超過每組上限 {size['max']} 人")
+    locked_groups = [lock_map[k] for k in labels]
+    fixed_ids = {id(u) for g in locked_groups for u in g}
+
+    n = len(people)
+    if num_groups:
+        if len(labels) > num_groups:
+            raise ValueError(f"預排組別有 {len(labels)} 種，但只分 {num_groups} 組")
+        candidates = [num_groups]
+    else:
+        start = max(math.ceil(n / size["max"]), len(labels), 1)
+        candidates = list(range(start, n // size["min"] + 1))
+        if not candidates:
+            plan_sizes(n, size["min"], size["max"])  # 人數太少，丟出原本的說明
+            raise ValueError(f"預排組別有 {len(labels)} 種，每組至少 {size['min']} 人，{n} 人放不下")
+
+    scorer = Scorer(people, cfg)
     best_groups, best_cost = None, math.inf
-    for r in range(restarts):
-        rng = random.Random(seed + r)
-        groups = _greedy(units, sizes, size["min"], size["max"], scorer, rng)
-        if groups is None:
+    for k in candidates:
+        try:
+            sizes = plan_sizes(n, size["min"], size["max"], k)
+        except ValueError:
+            if num_groups:
+                raise
             continue
-        groups, cost = _improve(groups, scorer)
-        if cost < best_cost:
-            best_groups, best_cost = groups, cost
+        for r in range(restarts):
+            rng = random.Random(seed + r)
+            groups = _greedy(free, locked_groups, sizes, size["min"], size["max"], scorer, rng)
+            if groups is None:
+                continue
+            groups, cost = _improve(groups, scorer, fixed_ids)
+            if cost < best_cost:
+                best_groups, best_cost = groups, cost
+        if best_groups is not None:
+            break  # 用最少的組數成功就停
     if best_groups is None:
-        raise ValueError("團報的人數組合放不進指定的組數，或有組低於人數下限，請調整 group_size 或 --groups")
+        raise ValueError(
+            "團報或預排組別的人數組合放不進任何組數，請調整 group_size，"
+            "或檢查團報與預排組別的人數"
+        )
     return [_flat(g) for g in best_groups], best_cost

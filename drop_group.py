@@ -1,8 +1,8 @@
 """拖曳入口：把報名 CSV 或 Excel 拖到「拖曳分組.bat」（或這支程式）上，結果輸出在輸入檔旁邊。
 
-version: 1.3
+version: 1.4
 editor: Chun-Hsiang Chiang
-date: 2026-12-04
+date: 2026-12-20
 
 做法：
     1. 看檔案欄位，用 config 資料夾裡的課程設定檔（course.json），欄位對不上會用中文報錯。
@@ -15,6 +15,7 @@ date: 2026-12-04
 要調整組數或重跑次數，請改用 main.py 的命令列。
 """
 
+import re
 import shutil
 import sys
 import tempfile
@@ -27,6 +28,7 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
 import pandas as pd  # noqa: E402
+from openpyxl.styles import Alignment  # noqa: E402
 
 from group import make_groups  # noqa: E402
 from load import load_config, load_people, read_table  # noqa: E402
@@ -35,6 +37,7 @@ from report import write_outputs  # noqa: E402
 
 CONFIG_DIR = BASE / "config"
 SUPPORTED = {".csv", ".xlsx", ".xlsm"}
+MAX_COL_WIDTH = 60
 
 
 def detect_config(path):
@@ -44,7 +47,8 @@ def detect_config(path):
     for cfg_path in sorted(CONFIG_DIR.glob("*.json")):
         try:
             cfg = load_config(cfg_path)
-        except (ValueError, KeyError):
+        except (ValueError, KeyError) as err:
+            notes.append(f"設定檔 {cfg_path.name} 有誤（{err}）")
             continue
         need = [cfg["id_column"]] + list(cfg["columns"])
         missing = [c for c in need if c not in cols]
@@ -74,6 +78,16 @@ def _width(text):
     return sum(2 if ord(ch) > 255 else 1 for ch in str(text))
 
 
+def _to_number(value):
+    """純數字的文字轉成數字，Excel 才不會在儲存格角落標綠色三角形。開頭是 0 的保留文字。"""
+    text = str(value)
+    if re.fullmatch(r"-?\d+", text) and (text in ("0", "-0") or not text.lstrip("-").startswith("0")):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text) and not text.lstrip("-").startswith("0") or re.fullmatch(r"-?0\.\d+", text):
+        return float(text)
+    return value
+
+
 def build_xlsx(tmp_dir, dest):
     """把 write_outputs 產生的檔案合成一個 Excel，每個檔一個工作表。"""
     tmp = Path(tmp_dir)
@@ -87,6 +101,8 @@ def build_xlsx(tmp_dir, dest):
             k, v = line.rsplit("：", 1)  # 指標名稱本身有「：」，所以從最後一個切
             rows.append({"項目": k, "數值": v})
     sheets["指標"] = pd.DataFrame(rows)
+    for name in ("各組摘要", "指標"):  # 編號欄不轉，只轉人數、扣分、指標這類統計數字
+        sheets[name] = sheets[name].astype(object).apply(lambda col: col.map(_to_number))
     if (tmp / "略過名單.csv").exists():
         sheets["略過名單"] = pd.read_csv(tmp / "略過名單.csv", dtype=str, encoding="utf-8-sig").fillna("")
 
@@ -97,7 +113,11 @@ def build_xlsx(tmp_dir, dest):
             ws.freeze_panes = "A2"
             for col in ws.columns:
                 longest = max((_width(c.value) for c in col if c.value is not None), default=8)
-                ws.column_dimensions[col[0].column_letter].width = min(longest + 2, 50)
+                width = min(longest + 2, MAX_COL_WIDTH)
+                ws.column_dimensions[col[0].column_letter].width = width
+                if longest + 2 > MAX_COL_WIDTH:  # 太長的欄位自動換行，文字才不會被切掉
+                    for c in col:
+                        c.alignment = Alignment(wrap_text=True, vertical="top")
 
 
 def run_one(path):
@@ -107,6 +127,11 @@ def run_one(path):
     if path.suffix.lower() not in SUPPORTED:
         raise ValueError("只支援 .csv 和 .xlsx 檔")
 
+    if "組別" in {str(c).strip() for c in read_table(path).columns}:
+        raise ValueError(
+            "這份名單已經有「組別」欄，看起來是分好的名單。"
+            "要評估它，請用 main.py 的 evaluate 指令；要重新自動分組，請先刪掉「組別」欄再拖曳"
+        )
     cfg_path, cfg = detect_config(path)
     print(f"設定檔：{cfg_path.name}（{cfg.get('name', '')}）")
     raw, people, warnings, skipped = load_people(path, cfg)

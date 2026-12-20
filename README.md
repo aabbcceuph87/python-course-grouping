@@ -35,6 +35,8 @@ python main.py group --config config/course.json --input data/course_noteam.csv 
 | 輸入 Excel | 讀第一個工作表，輸出一個 `分組結果.xlsx`，內有分組名單、各組摘要、指標三個工作表 |
 | 多個檔 | 一次拖多個檔，逐一處理，各自一個結果資料夾 |
 | 重跑 | 資料夾已存在時，名稱尾端加 `_2`、`_3`，不會蓋掉舊結果 |
+| 含「組別」欄的名單 | 視為已分好的名單，顯示原因並停止。要評估請用 `main.py evaluate`，要重分請先刪掉組別欄 |
+| 略過的列 | 視窗會印出略過幾列，詳情看「略過名單」 |
 
 CSV 從 Excel 另存時常是 cp950 編碼，程式會先試 UTF-8，不行再試 cp950。
 
@@ -53,7 +55,7 @@ python main.py group --config config/course.json --input 報名名單.csv --out 
 | `--config` | 設定檔路徑 |
 | `--input` | 報名 CSV |
 | `--out` | 輸出資料夾，預設 `output` |
-| `--groups` | 指定組數，不填就依 `group_size.max` 自動計算 |
+| `--groups` | 指定組數。不填就從「人數 ÷ `group_size.max`」算起，放不下（團報太大）就自動多分一組再試 |
 | `--restarts` | 重跑幾次取最好的結果，預設 5 |
 | `--seed` | 隨機種子，同一個種子結果固定 |
 
@@ -65,6 +67,19 @@ python main.py group --config config/course.json --input 報名名單.csv --out 
 python main.py evaluate --config config/course.json --input data/course_manual_sample.csv --out output/course_manual
 ```
 
+## 手動微調後重新評分
+
+程式分完，助教想換幾個人時：
+
+1. 打開 `分組名單.csv`，把要換的人的「組別」改成新的組。
+2. 執行 `evaluate`，看總扣分和各組摘要的「需要人工確認」有沒有變好。
+
+```bash
+python main.py evaluate --config config/course.json --input 分組名單.csv --out output/微調後
+```
+
+評估結果會保留你寫的組名，不會重新編號。想固定某些人再讓程式重分，改用「預排組別」。
+
 ## 輸入 CSV 格式
 
 ### 課程（config/course.json）
@@ -74,6 +89,26 @@ python main.py evaluate --config config/course.json --input data/course_manual_s
 | S001 | 男 | 工海二 | 程式 | 簡報 | G01 |
 
 多選欄位用頓號、逗號或斜線分隔。不在選項清單內的值會被忽略，並在執行時顯示警告。
+
+### 預排組別（選填）
+
+助教想先固定幾個人在同一組，就在名單加一欄「預排組別」，寫同一個標籤（A、B 或任何文字）。同標籤的人一定同組，不同標籤分在不同組，程式只補齊其餘的人。預排的人不會被換走。
+
+| 編號 | ... | 團報編號 | 預排組別 |
+| --- | --- | --- | --- |
+| S001 | ... | | A |
+| S002 | ... | | A |
+| S003 | ... | | B |
+
+| 情況 | 處理方式 |
+| --- | --- |
+| 標籤是組的身分，不是組號 | 最後組號由程式排，各組摘要多一欄「預排組別」對照 |
+| 欄位留空 | 一般分組 |
+| 同團報的人預排在不同組 | 直接報錯，請改成同標籤或拆團 |
+| 同標籤超過 `group_size.max` 人 | 直接報錯 |
+| 標籤種類比組數多 | 自動分組時會增加組數；指定 `--groups` 太少時報錯 |
+
+欄位名稱預設是「預排組別」，要改名就在設定檔加 `"lock_column": "你的欄位名"`。
 
 ### 團報
 
@@ -137,6 +172,8 @@ py test_cases.py
 ```
 
 結果印在畫面上，也存成 `test_result.txt`。
+
+共 22 個案例，涵蓋一般分組、團報、預排組別、編碼與欄位錯誤、拖曳 Excel、評估與對照。
 
 ## 設定檔說明
 

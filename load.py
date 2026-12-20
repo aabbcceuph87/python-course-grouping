@@ -1,8 +1,8 @@
 """讀取設定檔與報名 CSV，轉成程式內部用的資料格式。
 
-version: 1.3
+version: 1.4
 editor: Chun-Hsiang Chiang
-date: 2026-12-04
+date: 2026-12-20
 """
 
 import json
@@ -14,6 +14,7 @@ import pandas as pd
 RULE_TYPES = {"balance", "spread", "diversity", "complement"}
 MULTI_SPLIT = re.compile(r"[,，、/;；]")
 TEAM_COL = "團報編號"  # 選填欄位：同編號的人一定同組，留空就是散客
+LOCK_COL = "預排組別"  # 選填欄位：同標籤的人固定同組，助教先排好，程式補齊其餘的人
 
 
 def load_config(path):
@@ -91,6 +92,7 @@ def load_people(csv_path, cfg):
 
     options = cfg.get("options", {})
     team_col = cfg.get("team_column", TEAM_COL)
+    lock_col = cfg.get("lock_column", LOCK_COL)
     warnings = []
     people = []
     seen = set()
@@ -112,6 +114,7 @@ def load_people(csv_path, cfg):
 
         person = {"_id": pid}
         person["_team"] = _parse_cell(row[team_col], False) if team_col in df.columns else ""
+        person["_lock"] = _parse_cell(row[lock_col], False) if lock_col in df.columns else ""
         for col, spec in cfg["columns"].items():
             multi = spec.get("multi", False)
             value = _parse_cell(row[col], multi)
